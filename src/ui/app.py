@@ -7,12 +7,18 @@ Connects the locked single-page HTML5/Tailwind frontend to real backend agents:
 """
 
 import base64
+import binascii
+from collections import OrderedDict, deque
 from datetime import datetime
 import math
+import re
 import sys
+import threading
+import time
 import traceback
 from pathlib import Path
 from flask import Flask, render_template, jsonify, request, Response
+from werkzeug.exceptions import HTTPException
 
 # Dynamic path setup to ensure project root is in sys.path
 _project_root = Path(__file__).resolve().parent.parent.parent
@@ -38,6 +44,130 @@ app = Flask(
     template_folder=str(Path(__file__).resolve().parent / "templates"),
     static_folder=str(Path(__file__).resolve().parent / "static"),
 )
+
+# =============================================================================
+# SECURITY CONFIGURATION, LIMITS & HEADERS
+# =============================================================================
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB max request/audio upload
+
+ALLOWED_LANGUAGES = {"hi-IN", "en-IN"}
+MAX_LOCATION_LEN = 120
+MAX_CROP_LEN = 80
+MAX_MESSAGE_LEN = 500
+MAX_QUANTITY_QT = 50_000.0
+MAX_AUDIO_BYTES = 4 * 1024 * 1024  # 4 MB max decoded audio
+
+MAX_CHAT_SESSIONS = 500
+SESSION_TTL_SECONDS = 3600
+
+MAX_RATE_LIMIT_IPS = 2000
+_RATE_LIMIT_STORE = OrderedDict()
+_RATE_LIMIT_LOCK = threading.Lock()
+
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.tailwindcss.com; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://unpkg.com; "
+    "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:; "
+    "img-src 'self' data: https://tile.openstreetmap.org https://server.arcgisonline.com https://unpkg.com; "
+    "media-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def _get_client_ip() -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()[:64]
+    return (request.remote_addr or "unknown")[:64]
+
+
+def _check_rate_limit(bucket: str, limit: int, window_seconds: int = 60):
+    """Thread-safe, memory-bounded per-IP sliding-window rate limiter."""
+    now = time.monotonic()
+    key = (bucket, _get_client_ip())
+    with _RATE_LIMIT_LOCK:
+        timestamps = _RATE_LIMIT_STORE.get(key)
+        if timestamps is None:
+            while len(_RATE_LIMIT_STORE) >= MAX_RATE_LIMIT_IPS:
+                _RATE_LIMIT_STORE.popitem(last=False)
+            timestamps = deque()
+            _RATE_LIMIT_STORE[key] = timestamps
+        else:
+            _RATE_LIMIT_STORE.move_to_end(key)
+
+        cutoff = now - window_seconds
+        while timestamps and timestamps[0] <= cutoff:
+            timestamps.popleft()
+
+        if len(timestamps) >= limit:
+            retry_after = max(1, int(window_seconds - (now - timestamps[0])))
+            resp = jsonify({
+                "status": "error",
+                "message": "Too many requests. Please wait a moment and try again.",
+            })
+            resp.status_code = 429
+            resp.headers["Retry-After"] = str(retry_after)
+            return resp
+
+        timestamps.append(now)
+    return None
+
+
+def _get_json_dict():
+    """Safely parse JSON body and ensure it is a JSON object (dict)."""
+    data = request.get_json(silent=True)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        return None
+    return data
+
+
+def _is_supported_audio(audio_bytes: bytes) -> bool:
+    """Validate audio header signatures for WAV/AIFF/FLAC/OGG/MP3/WebM."""
+    if not audio_bytes or len(audio_bytes) < 12 or len(audio_bytes) > MAX_AUDIO_BYTES:
+        return False
+    header = audio_bytes[:12]
+    if header.startswith(b"RIFF") and header[8:12] == b"WAVE":
+        return True
+    if header.startswith(b"FORM") and header[8:12] in (b"AIFF", b"AIFC"):
+        return True
+    if header.startswith((b"fLaC", b"OggS", b"ID3", b"\x1a\x45\xdf\xa3")):
+        return True
+    if header[0] == 0xFF and (header[1] & 0xE0) == 0xE0:
+        return True
+    return False
+
+
+@app.after_request
+def apply_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    return response
+
+
+@app.errorhandler(413)
+def handle_payload_too_large(_exc):
+    return jsonify({
+        "status": "error",
+        "message": "Request payload exceeds the 5 MB limit.",
+    }), 413
+
+
+@app.errorhandler(500)
+def handle_internal_error(exc):
+    app.logger.exception("Unhandled server error: %s", exc)
+    return jsonify({
+        "status": "error",
+        "message": "An unexpected server error occurred. Please try again later.",
+    }), 500
 
 # Initialize Real Backend Multi-Agent System & Communication Services
 print("[INIT] Loading real K.I.S.A.N. AI Backend Agents...")
@@ -72,9 +202,25 @@ def dashboard():
     return render_template("index.html")
 
 
+@app.route("/health", methods=["GET"])
+def health_check():
+    """Readiness probe reporting agent and model status without exposing paths or secrets."""
+    fallback_csv = _project_root / "data" / "mandi_historical_fallback.csv"
+    return jsonify({
+        "status": "ok",
+        "agents_initialized": bool(scout_agent and predictor_agent and planner_agent),
+        "voice_agent_ready": bool(voice_agent),
+        "models_loaded": bool(predictor_agent and getattr(predictor_agent, "models_loaded", False)),
+        "fallback_data_available": fallback_csv.exists(),
+    }), 200
+
+
 @app.route("/api/benchmarks", methods=["GET"])
 def benchmarks_api():
     """Dynamically return recent real APMC records directly from local data/ directory."""
+    limited = _check_rate_limit("benchmarks", limit=30, window_seconds=60)
+    if limited is not None:
+        return limited
     try:
         data_dir = _project_root / "data"
         csv_path = data_dir / "mandi_historical_fallback.csv"
@@ -102,32 +248,48 @@ def benchmarks_api():
                         break
 
         return jsonify({"status": "success", "records": records})
+    except HTTPException:
+        raise
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        app.logger.exception("Error in /api/benchmarks: %s", exc)
+        return jsonify({"status": "error", "message": "Unable to load benchmark records."}), 500
 
 
 @app.route("/api/optimize", methods=["POST"])
 def optimize_api():
     """Execute real multi-agent decision pipeline for spatial arbitrage optimization."""
+    limited = _check_rate_limit("optimize", limit=10, window_seconds=60)
+    if limited is not None:
+        return limited
     try:
-        data = request.json or {}
-        location_query = data.get("location", "").strip()
-        commodity = data.get("crop", "").strip()
+        data = _get_json_dict()
+        if data is None:
+            return jsonify({"status": "error", "message": "Request body must be a JSON object."}), 400
+        raw_location = data.get("location", "")
+        raw_crop = data.get("crop", "")
+        if not isinstance(raw_location, str) or not isinstance(raw_crop, str):
+            return jsonify({"status": "error", "message": "Location and crop must be strings."}), 400
+        location_query = raw_location.strip()
+        commodity = raw_crop.strip()
         raw_quantity = data.get("quantity")
 
         if not location_query:
             return jsonify({"status": "error", "message": "Location query is required."}), 400
+        if len(location_query) > MAX_LOCATION_LEN:
+            return jsonify({"status": "error", "message": f"Location must be at most {MAX_LOCATION_LEN} characters."}), 400
         if not commodity:
             return jsonify({"status": "error", "message": "Commodity / crop selection is required."}), 400
+        if len(commodity) > MAX_CROP_LEN:
+            return jsonify({"status": "error", "message": f"Crop name must be at most {MAX_CROP_LEN} characters."}), 400
         if raw_quantity is None:
             return jsonify({"status": "error", "message": "Yield quantity in quintals is required."}), 400
 
         try:
             quantity_qt = float(raw_quantity)
-            if not math.isfinite(quantity_qt) or quantity_qt <= 0:
+            if not math.isfinite(quantity_qt) or quantity_qt <= 0 or quantity_qt > MAX_QUANTITY_QT:
                 raise ValueError
-        except ValueError:
-            return jsonify({"status": "error", "message": "Quantity must be a positive finite number."}), 400
+        except (ValueError, TypeError):
+            return jsonify({"status": "error", "message": f"Quantity must be a positive number up to {int(MAX_QUANTITY_QT):,} quintals."}), 400
 
         if not planner_agent or not predictor_agent or not scout_agent:
             return jsonify({
@@ -325,22 +487,23 @@ def optimize_api():
 
         return jsonify(response_payload)
 
+    except HTTPException:
+        raise
     except Exception as exc:
-        traceback.print_exc()
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        app.logger.exception("Error in /api/optimize: %s", exc)
+        return jsonify({
+            "status": "error",
+            "message": "Optimization failed due to an internal error. Please try again.",
+        }), 500
 
 
 # =============================================================================
 # K.I.S.A.N. AI FARMER CONVERSATIONAL CHATBOT & VOICE API
 # =============================================================================
 
-import time
-import re
-import threading
-
-CHAT_SESSION_REGISTRY = {}
+CHAT_SESSION_REGISTRY = OrderedDict()
 CHAT_SESSION_LOCK = threading.Lock()
-SESSION_TTL_SECONDS = 3600
+
 
 def _clean_expired_sessions():
     now = time.time()
@@ -349,9 +512,13 @@ def _clean_expired_sessions():
         for sid in expired:
             del CHAT_SESSION_REGISTRY[sid]
 
+
 @app.route("/api/chat", methods=["POST"])
 def chat_api():
     """Real-time conversational chatbot API connecting farmer directly with VoiceAgent."""
+    limited = _check_rate_limit("chat", limit=20, window_seconds=60)
+    if limited is not None:
+        return limited
     try:
         if not voice_agent:
             return jsonify({
@@ -359,10 +526,20 @@ def chat_api():
                 "message": "VoiceAgent is currently not initialized on this instance."
             }), 500
 
-        data = request.json or {}
-        user_message = data.get("message", "").strip()
+        data = _get_json_dict()
+        if data is None:
+            return jsonify({"status": "error", "message": "Request body must be a JSON object."}), 400
+        raw_message = data.get("message", "")
+        if not isinstance(raw_message, str):
+            return jsonify({"status": "error", "message": "Message must be a string."}), 400
+        user_message = raw_message.strip()
+        if len(user_message) > MAX_MESSAGE_LEN:
+            return jsonify({"status": "error", "message": f"Message must be at most {MAX_MESSAGE_LEN} characters."}), 400
+
         session_id = data.get("session_id") or f"CHAT_{uuid_str()}"
         language = data.get("language", "hi-IN")
+        if not isinstance(language, str) or language not in ALLOWED_LANGUAGES:
+            return jsonify({"status": "error", "message": "Unsupported language code. Use 'hi-IN' or 'en-IN'."}), 400
         audio_b64 = data.get("audio_base64")
 
         _clean_expired_sessions()
@@ -373,15 +550,22 @@ def chat_api():
 
         # If browser audio bytes were sent, transcribe with speech_recognition
         if audio_b64:
+            if not isinstance(audio_b64, str):
+                return jsonify({"status": "error", "message": "Invalid audio payload."}), 400
             try:
-                if "," in audio_b64:
-                    audio_b64 = audio_b64.split(",", 1)[1]
-                raw_audio = base64.b64decode(audio_b64)
+                encoded = audio_b64.split(",", 1)[1] if "," in audio_b64 else audio_b64
+                if len(encoded) > int(MAX_AUDIO_BYTES * 1.4):
+                    return jsonify({"status": "error", "message": "Audio payload exceeds size limit."}), 413
+                raw_audio = base64.b64decode(encoded, validate=True)
+                if not _is_supported_audio(raw_audio):
+                    return jsonify({"status": "error", "message": "Unsupported or invalid audio format."}), 400
                 stt_res = voice_agent.transcribe_audio(raw_audio, language=language)
                 if stt_res.get("status") == "success" and stt_res.get("transcript"):
-                    user_message = stt_res["transcript"]
+                    user_message = str(stt_res["transcript"]).strip()[:MAX_MESSAGE_LEN]
+            except (binascii.Error, ValueError):
+                return jsonify({"status": "error", "message": "Invalid base64 audio data."}), 400
             except Exception as stt_err:
-                print(f"[LOG] Audio transcription exception: {stt_err}")
+                app.logger.warning("Audio transcription exception: %s", stt_err)
 
         if not user_message:
             return jsonify({"status": "error", "message": "Message is required."}), 400
@@ -402,6 +586,9 @@ def chat_api():
                 "state": chat_res.get("session_state", {}),
                 "last_accessed": time.time()
             }
+            CHAT_SESSION_REGISTRY.move_to_end(session_id)
+            while len(CHAT_SESSION_REGISTRY) > MAX_CHAT_SESSIONS:
+                CHAT_SESSION_REGISTRY.popitem(last=False)
 
         return jsonify({
             "status": "success",
@@ -414,15 +601,22 @@ def chat_api():
             "entities": chat_res.get("entities", {}),
             "language": language,
         })
+    except HTTPException:
+        raise
     except Exception as exc:
-        traceback.print_exc()
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        app.logger.exception("Error in /api/chat: %s", exc)
+        return jsonify({
+            "status": "error",
+            "message": "Chat processing failed due to an internal error. Please try again.",
+        }), 500
 
 
 @app.route("/api/chat/reset", methods=["POST"])
 def chat_reset_api():
     """Reset chatbot session memory for a fresh conversation."""
-    data = request.json or {}
+    data = _get_json_dict()
+    if data is None:
+        return jsonify({"status": "error", "message": "Request body must be a JSON object."}), 400
     session_id = data.get("session_id")
     if session_id:
         if not isinstance(session_id, str) or not re.match(r"^CHAT_[a-zA-Z0-9]{1,32}$", session_id):
@@ -436,29 +630,50 @@ def chat_reset_api():
 @app.route("/api/voice/transcribe", methods=["POST"])
 def voice_transcribe_api():
     """Transcribe raw audio from web microphone into text."""
+    limited = _check_rate_limit("transcribe", limit=10, window_seconds=60)
+    if limited is not None:
+        return limited
     try:
         if not voice_agent:
             return jsonify({"status": "error", "message": "VoiceAgent unavailable."}), 500
 
         language = request.form.get("language") or request.args.get("language", "hi-IN")
+        if language not in ALLOWED_LANGUAGES:
+            return jsonify({"status": "error", "message": "Unsupported language code. Use 'hi-IN' or 'en-IN'."}), 400
         if "audio" in request.files:
             file_obj = request.files["audio"]
-            audio_bytes = file_obj.read()
+            audio_bytes = file_obj.read(MAX_AUDIO_BYTES + 1)
+            if len(audio_bytes) > MAX_AUDIO_BYTES:
+                return jsonify({"status": "error", "message": "Audio file exceeds 4 MB limit."}), 413
+            if not _is_supported_audio(audio_bytes):
+                return jsonify({"status": "error", "message": "Unsupported or invalid audio format."}), 400
             stt = voice_agent.transcribe_audio(audio_bytes, language=language)
             return jsonify(stt)
 
-        data = request.json or {}
+        data = _get_json_dict()
+        if data is None:
+            return jsonify({"status": "error", "message": "Request body must be a JSON object."}), 400
         b64_str = data.get("audio_base64", "")
         if b64_str:
-            if "," in b64_str:
-                b64_str = b64_str.split(",", 1)[1]
-            raw_audio = base64.b64decode(b64_str)
+            if not isinstance(b64_str, str):
+                return jsonify({"status": "error", "message": "Invalid audio payload."}), 400
+            encoded = b64_str.split(",", 1)[1] if "," in b64_str else b64_str
+            if len(encoded) > int(MAX_AUDIO_BYTES * 1.4):
+                return jsonify({"status": "error", "message": "Audio payload exceeds size limit."}), 413
+            raw_audio = base64.b64decode(encoded, validate=True)
+            if not _is_supported_audio(raw_audio):
+                return jsonify({"status": "error", "message": "Unsupported or invalid audio format."}), 400
             stt = voice_agent.transcribe_audio(raw_audio, language=language)
             return jsonify(stt)
 
         return jsonify({"status": "error", "message": "No audio file or base64 data provided."}), 400
+    except (binascii.Error, ValueError):
+        return jsonify({"status": "error", "message": "Invalid base64 audio data."}), 400
+    except HTTPException:
+        raise
     except Exception as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+        app.logger.exception("Error in /api/voice/transcribe: %s", exc)
+        return jsonify({"status": "error", "message": "Voice transcription failed due to an internal error."}), 500
 
 
 
