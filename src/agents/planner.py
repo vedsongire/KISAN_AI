@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 # Dynamic path setup to ensure src and project root are always in sys.path
 _project_root = Path(__file__).resolve().parent.parent.parent
@@ -583,7 +584,7 @@ class PlannerAgent:
             Dict containing 'distance_km', 'duration_mins', and routing status.
         """
         osrm_url = (
-            f"http://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}"
+            f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}"
             f"?overview=full&geometries=geojson"
         )
         try:
@@ -658,7 +659,8 @@ class PlannerAgent:
 
         # 1. State-specific GoodReturns page (e.g. diesel-price-in-uttar-pradesh.html)
         try:
-            url_state = f"https://www.goodreturns.in/diesel-price-in-{state_slug}.html"
+            safe_slug = quote(re.sub(r"[^a-z0-9-]", "", state_slug), safe="-")
+            url_state = f"https://www.goodreturns.in/diesel-price-in-{safe_slug}.html"
             response = requests.get(url_state, headers=headers, timeout=5)
             if response.status_code == 200:
                 soup = BeautifulSoup(response.content, "html.parser")

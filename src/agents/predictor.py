@@ -9,12 +9,15 @@ import pandas as pd
 
 
 import json
+import os
+import threading
 import requests
 
 from datetime import datetime
 
 
 OPEN_METEO_RAINFALL_CACHE = {}
+_RAINFALL_CACHE_LOCK = threading.Lock()
 
 
 def get_district_rainfall(state: str, district: str, month: int = 8) -> float:
@@ -50,11 +53,10 @@ def get_district_rainfall(state: str, district: str, month: int = 8) -> float:
     # Dynamic live network query to Open-Meteo API
     try:
         query = d_clean.replace("(Calicut)", "").replace("(Common)", "").replace(" APMC", "").strip()
-        url_geo = f"https://geocoding-api.open-meteo.com/v1/search?name={query}&country=India&count=1"
-        r = requests.get(url_geo, timeout=3).json()
+        geo_url = "https://geocoding-api.open-meteo.com/v1/search"
+        r = requests.get(geo_url, params={"name": query, "country": "India", "count": 1}, timeout=3).json()
         if not ("results" in r and r["results"]):
-            url_geo = f"https://geocoding-api.open-meteo.com/v1/search?name={s_clean}&country=India&count=1"
-            r = requests.get(url_geo, timeout=3).json()
+            r = requests.get(geo_url, params={"name": s_clean, "country": "India", "count": 1}, timeout=3).json()
 
         if "results" in r and r["results"]:
             lat = r["results"][0]["latitude"]
@@ -64,23 +66,37 @@ def get_district_rainfall(state: str, district: str, month: int = 8) -> float:
                 m_str = f"{m_num:02d}"
             except Exception:
                 m_str = "08"
-            url_w = f"https://archive-api.open-meteo.com/v1/archive?latitude={lat}&longitude={lon}&start_date=2024-{m_str}-01&end_date=2024-{m_str}-28&daily=precipitation_sum&timezone=auto"
-            w = requests.get(url_w, timeout=3).json()
+            archive_url = "https://archive-api.open-meteo.com/v1/archive"
+            w = requests.get(
+                archive_url,
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "start_date": f"2024-{m_str}-01",
+                    "end_date": f"2024-{m_str}-28",
+                    "daily": "precipitation_sum",
+                    "timezone": "auto",
+                },
+                timeout=3,
+            ).json()
             daily_rain = w.get("daily", {}).get("precipitation_sum", [])
             if daily_rain:
-                val = round(float(sum(daily_rain)), 2)
-                OPEN_METEO_RAINFALL_CACHE[key] = val
-                OPEN_METEO_RAINFALL_CACHE[d_clean.lower()] = val
-                try:
-                    loaded = {}
-                    if cache_file.exists():
-                        with open(cache_file, "r", encoding="utf-8") as f:
-                            loaded = json.load(f)
-                    loaded[key] = {"rainfall_mm": val}
-                    with open(cache_file, "w", encoding="utf-8") as f:
-                        json.dump(loaded, f, indent=4)
-                except Exception:
-                    pass
+                val = round(float(sum(x for x in daily_rain if x is not None)), 2)
+                with _RAINFALL_CACHE_LOCK:
+                    OPEN_METEO_RAINFALL_CACHE[key] = val
+                    OPEN_METEO_RAINFALL_CACHE[d_clean.lower()] = val
+                    try:
+                        loaded = {}
+                        if cache_file.exists():
+                            with open(cache_file, "r", encoding="utf-8") as f:
+                                loaded = json.load(f)
+                        loaded[key] = {"rainfall_mm": val}
+                        tmp_file = cache_file.with_suffix(".tmp")
+                        with open(tmp_file, "w", encoding="utf-8") as f:
+                            json.dump(loaded, f, indent=4)
+                        os.replace(tmp_file, cache_file)
+                    except Exception:
+                        pass
                 return val
     except Exception:
         pass

@@ -414,7 +414,7 @@ class VoiceAgent:
             "raw_text": text,
             "intent": intent,
             "commodity": commodity,
-            "raw_quantity": quantity,
+            "quantity_quintals": quantity,
             "location": location,
             "is_hindi": is_hindi,
         }
@@ -505,7 +505,7 @@ class VoiceAgent:
         for cm in candidates:
             raw_mname = cm.get("market_name") or "APMC Market"
             m_name = str(raw_mname).strip()
-            m_key = m_name.lower()
+            m_key = m_name
 
             m_modal = cm.get("modal_price")
             try:
@@ -577,29 +577,41 @@ class VoiceAgent:
             if stt_res["status"] == "success" and stt_res.get("transcript"):
                 query_text = stt_res["transcript"]
             else:
-                query_text = (
-                    "मुजफ्फरनगर उत्तर प्रदेश में 50 क्विंटल गेहूं के लिए मंडी भाव"
-                    if "hi" in language
-                    else "Best mandi price for 50 quintals Wheat in Muzaffarnagar"
+                is_hi = "hi" in language.lower()
+                err_text = (
+                    "क्षमा करें, आवाज़ स्पष्ट नहीं सुनी जा सकी। कृपया दोबारा बोलें या लिखकर पूछें।"
+                    if is_hi
+                    else "Sorry, could not understand the audio clearly. Please speak again or type your query."
                 )
+                return {
+                    "status": "error",
+                    "transcript": "",
+                    "intent": "STT_FAILED",
+                    "entities": {"commodity": None, "quantity_quintals": None, "location": None},
+                    "response_text": err_text,
+                    "reply_markdown": err_text,
+                    "audio_bytes": b"",
+                    "audio_url": "",
+                    "recommendation": None,
+                }
         else:
             query_text = str(query_input).strip()
 
         # Step 2: Vernacular NLU parsing
         parsed = self.parse_query(query_text)
         commodity = parsed.get("commodity")
-        quantity = parsed.get("raw_quantity")
+        quantity = parsed.get("quantity_quintals")
         location = parsed.get("location")
         is_hindi = parsed.get("is_hindi", True) or "hi" in language
 
         # Step 3: Missing Information Check
-        if not location or quantity is None:
+        if not commodity or not location or quantity is None:
             if is_hindi:
-                spoken_text = "कृपया अपना स्थान और फसल की मात्रा बताएं।"
-                markdown_text = "📍 **जानकारी अधूरी है**\nकृपया अपना स्थान (जैसे: जालना) और फसल की मात्रा (जैसे: 50 क्विंटल) बताएं।"
+                spoken_text = "कृपया अपनी फसल का नाम, स्थान और मात्रा बताएं।"
+                markdown_text = "📍 **जानकारी अधूरी है**\nकृपया अपनी फसल का नाम (जैसे: प्याज), स्थान (जैसे: जालना) और मात्रा (जैसे: 50 क्विंटल) बताएं।"
             else:
-                spoken_text = "Please provide your location and crop quantity."
-                markdown_text = "📍 **Missing Information**\nPlease provide your location (e.g., Jalna) and the crop quantity (e.g., 50 quintals)."
+                spoken_text = "Please provide your crop name, location, and quantity."
+                markdown_text = "📍 **Missing Information**\nPlease provide your crop name (e.g., Onion), location (e.g., Jalna), and quantity (e.g., 50 quintals)."
             
             tts_res = self.synthesize_speech(spoken_text, language="hi" if is_hindi else "en")
             return {
@@ -741,7 +753,7 @@ class VoiceAgent:
         # Merge extracted entities into state memory
         if parsed.get("commodity"):
             state["commodity"] = parsed["commodity"]
-        raw_qty = parsed.get("raw_quantity")
+        raw_qty = parsed.get("quantity_quintals")
         if raw_qty is not None:
             state["quantity_quintals"] = raw_qty
         if parsed.get("location"):
