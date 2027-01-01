@@ -14,8 +14,19 @@ __pycache__
 *.pyo
 *.pyd
 
-# Credentials
+# Credentials & environment files
+.env
+.env.*
+*.env
 config/.env
+!config/.env.example
+
+# Local binaries & unrelated files
+*.exe
+rr_superr_selector
+docs
+CONFERENCE_PAPER.md
+conference_paper.tex
 
 # Temporary files & notebooks
 scratch

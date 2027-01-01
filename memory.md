@@ -31,6 +31,12 @@ Baseline Demo Tag: `v1.0-stable-demo`
 - `src/ui/templates/index.html`: added verified SHA-512 SRI hash, `crossorigin="anonymous"`, and `referrerpolicy="no-referrer"` to Font Awesome 6.5.1 CDN; added `escapeHtml()`, `safeAudioUrl()`, and `safeMapsUrl()` helpers; escaped all dynamic API/user strings in benchmarks table, comparison cards, Leaflet popups, and chat bubbles; validated Google Maps links and base64 audio data URIs; replaced dynamic inline `onclick` handlers in chat recommendation and audio buttons with `addEventListener`.
 - Verification: Passed static XSS sink & SRI checks, Jinja2 template parse check, `node --check` on both inline `<script>` blocks, and unit tests for the extracted `escapeHtml`, `safeAudioUrl`, and `safeMapsUrl` helpers.
 
-### Branch: `security/flask-hardening`
+### Branch: `security/flask-hardening` (merged → `main` via PR #3 at `86de029`)
 - `src/ui/app.py`: added 5 MB `MAX_CONTENT_LENGTH` + JSON `413` handler; re-raised `HTTPException` in API route handlers so Werkzeug `413`/HTTP errors are never masked as `500`; added `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and `Content-Security-Policy` headers; added thread-safe bounded per-IP sliding-window rate limiter; bounded `CHAT_SESSION_REGISTRY` with `OrderedDict` (max 500 sessions); added strict input length, quantity, language allow-list, JSON object, and audio format/size validation; removed raw `str(exc)` leakage from HTTP 500 responses; added `GET /health` readiness endpoint.
 - Verification: Passed 10/10 offline Flask test-client checks (security headers & CSP, `/health`, `/api/benchmarks`, `/api/optimize` & `/api/chat` & `/api/voice/transcribe` validation, `413` payload cap, `429` + `Retry-After` rate limiting, session cap at 500, audio signature check, and HTTP 500 error masking).
+
+### Branch: `chore/docker-hardening`
+- `.dockerignore`: excluded root `.env`, `.env.*`, `*.env`, `config/.env`, `*.exe`, `rr_superr_selector`, `docs`, and paper files from the Docker build context.
+- `Dockerfile`: added non-root `appuser`, `COPY --chown=appuser:appuser`, switched `HEALTHCHECK` to `/health`, and tuned Gunicorn to `--workers 1 --threads 4 --timeout 90` with stdout/stderr logging.
+- `docker-compose.yml`: added `security_opt: [no-new-privileges:true]`.
+- Verification: Passed static assertions on `Dockerfile`, `.dockerignore`, and `docker-compose.yml` (non-root `appuser`, `chown`, `/health` check, single-worker threaded Gunicorn, `.env`/secret/clutter exclusions, `no-new-privileges:true`). Run `docker compose config` / `docker build` locally when Docker Desktop is active to complete runtime verification.

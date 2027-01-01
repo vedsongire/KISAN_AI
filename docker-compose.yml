@@ -6,6 +6,8 @@ services:
     image: kisan-ai:latest
     container_name: kisan-ai-app
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "5000:5000"
     environment:
