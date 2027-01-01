@@ -1,0 +1,28 @@
+# K.I.S.A.N. AI — Project Memory & Commit Log
+
+Tracks every branch, commit, verification test, and merge chronologically.
+Repository: https://github.com/vedsongire/KISAN_AI
+Baseline Demo Tag: `v1.0-stable-demo`
+
+---
+
+## Merge Policy
+- `main` must always remain demo-ready.
+- All changes happen on dedicated branches (`fix/*`, `security/*`, `feat/*`, `chore/*`, `ci/*`).
+- Merge to `main` only after: tests pass, live smoke test passes, zero merge conflicts, and `memory.md` is updated.
+
+---
+
+## 2027-01-01
+### Branch: `chore/repo-setup-memory` (merged → `main` at `7ff5009`)
+- Tagged untouched `main` as `v1.0-stable-demo` for rollback safety.
+- Updated `origin` remote to `https://github.com/vedsongire/KISAN_AI.git`.
+- Fast-forwarded local `main` to `origin/feature/all` (`d8b7646`, identical files).
+- Pushed `origin/main` and set `origin/HEAD` → `origin/main`.
+- Initialized `memory.md` (populated in `fix/agent-bugs`).
+
+### Branch: `fix/agent-bugs`
+- `src/agents/voice.py`: standardized `parse_query()` key to `quantity_quintals`, preserved market name casing in `execute_arbitrage_pipeline()`, fixed indentation in `process_voice_query()`, replaced hardcoded STT failure fallback with honest bilingual error, guarded missing `commodity` and updated bilingual missing-info prompts.
+- `src/agents/predictor.py`: switched Open-Meteo URLs to `params={}`, ignored `None` rainfall entries, added `threading.Lock` + atomic `os.replace` writes for `district_rainfall_realtime.json`.
+- `src/agents/planner.py`: upgraded OSRM URL from `http://` to `https://` and sanitized GoodReturns `state_slug`.
+- Verification: Passed `py_compile` on all modified agents + `tests/test_voice_agent.py`, and passed 6/6 mocked unit checks (Hindi/English `quantity_quintals`, honest STT failure error, missing `commodity` guard, preserved market casing, Open-Meteo `params={}` + `None` rainfall handling + locked write, HTTPS OSRM + sanitized `state_slug`). Live smoke test (`python app.py`) recommended before merging to `main`.
