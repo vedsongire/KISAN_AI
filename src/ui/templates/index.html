@@ -11,7 +11,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Poppins:wght@500;600;700;800;900&display=swap" rel="stylesheet">
     
     <!-- Font Awesome Icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" integrity="sha512-DTOQO9RWCH3ppGqcWaEA1BIZOC6xxalwEsw9c2QQeAIftl+Vegovlnee1c9QX4TctnWMn13TZye+giMm8e2LwA==" crossorigin="anonymous" referrerpolicy="no-referrer">
 
     <!-- Leaflet CSS & JS for Interactive Highway Route Map -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
@@ -892,6 +892,31 @@
             }
         }
 
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function safeAudioUrl(url) {
+            if (typeof url !== 'string') return '';
+            return /^data:audio\/(mp3|mpeg|wav|ogg);base64,[A-Za-z0-9+/=]+$/.test(url) ? url : '';
+        }
+
+        function safeMapsUrl(url) {
+            if (typeof url !== 'string') return '#';
+            try {
+                const parsed = new URL(url, window.location.origin);
+                if (parsed.protocol === 'https:' && parsed.hostname === 'www.google.com' && parsed.pathname.startsWith('/maps/')) {
+                    return parsed.toString();
+                }
+            } catch (_) {}
+            return '#';
+        }
+
         let currentDashLang = localStorage.getItem('kisan_lang') || 'hi';
 
         function applyDashboardLanguage(lang) {
@@ -936,11 +961,11 @@
                         const tr = document.createElement('tr');
                         tr.className = 'hover:bg-slate-50 dark:hover:bg-slate-800';
                         tr.innerHTML = `
-                            <td class="px-4 py-3 font-medium text-slate-900 dark:text-white">${r.state}</td>
-                            <td class="px-4 py-3 font-bold text-emerald-600 dark:text-emerald-400">${r.market}</td>
-                            <td class="px-4 py-3">${r.commodity}</td>
+                            <td class="px-4 py-3 font-medium text-slate-900 dark:text-white">${escapeHtml(r.state)}</td>
+                            <td class="px-4 py-3 font-bold text-emerald-600 dark:text-emerald-400">${escapeHtml(r.market)}</td>
+                            <td class="px-4 py-3">${escapeHtml(r.commodity)}</td>
                             <td class="px-4 py-3 font-bold text-slate-900 dark:text-white">₹${Number(r.modal_price).toLocaleString()} / qt</td>
-                            <td class="px-4 py-3 text-slate-400">${r.arrival_date || 'Live Data'}</td>
+                            <td class="px-4 py-3 text-slate-400">${escapeHtml(r.arrival_date || 'Live Data')}</td>
                         `;
                         tbody.appendChild(tr);
                     });
@@ -1047,29 +1072,29 @@
 
                 card.innerHTML = `
                     <div class="absolute top-4 right-4 ${isHero ? 'bg-emerald-500 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'} text-xs font-black px-3 py-1 rounded-full shadow-sm">
-                        Rank #${m.rank}
+                        Rank #${escapeHtml(m.rank)}
                     </div>
-                    <h4 class="text-lg font-bold text-slate-900 dark:text-white mb-1">${m.market_name}</h4>
-                    <p class="text-xs text-slate-400 mb-5 font-medium">${m.district} District | ${m.distance_km} km</p>
+                    <h4 class="text-lg font-bold text-slate-900 dark:text-white mb-1">${escapeHtml(m.market_name)}</h4>
+                    <p class="text-xs text-slate-400 mb-5 font-medium">${escapeHtml(m.district)} District | ${escapeHtml(m.distance_km)} km</p>
                     
                     <div class="space-y-2.5 text-xs mb-5 pb-4 border-b border-slate-200 dark:border-slate-800">
                         <div class="flex justify-between">
                             <span class="text-slate-500 dark:text-slate-400">One-way Distance:</span>
-                            <span class="font-bold text-slate-900 dark:text-white">${m.distance_km} km</span>
+                            <span class="font-bold text-slate-900 dark:text-white">${escapeHtml(m.distance_km)} km</span>
                         </div>
                         <div class="flex justify-between">
                             <span class="text-slate-500 dark:text-slate-400">Transport Overhead:</span>
-                            <span class="font-bold text-red-500">₹${m.transport_cost.toLocaleString()}</span>
+                            <span class="font-bold text-red-500">₹${Number(m.transport_cost).toLocaleString()}</span>
                         </div>
                         <div class="flex justify-between">
                             <span class="text-slate-500 dark:text-slate-400">ML Forecast (p10/p50/p90):</span>
-                            <span class="font-bold text-slate-900 dark:text-white">₹${m.p10_floor} / ₹${m.p50_expected} / ₹${m.p90_ceiling}</span>
+                            <span class="font-bold text-slate-900 dark:text-white">₹${escapeHtml(m.p10_floor)} / ₹${escapeHtml(m.p50_expected)} / ₹${escapeHtml(m.p90_ceiling)}</span>
                         </div>
                     </div>
 
                     <div>
                         <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider">NET EXPECTED POCKET PROFIT</div>
-                        <div class="text-2xl font-black ${isHero ? 'text-emerald-500' : 'text-slate-900 dark:text-white'} mt-1">₹${m.net_profit.toLocaleString()}</div>
+                        <div class="text-2xl font-black ${isHero ? 'text-emerald-500' : 'text-slate-900 dark:text-white'} mt-1">₹${Number(m.net_profit).toLocaleString()}</div>
                     </div>
                 `;
 
@@ -1222,9 +1247,9 @@
                         <div class="font-black text-emerald-400 text-sm flex items-center gap-1.5">
                             <span>🌾</span> <span>Farmer Dispatch Origin</span>
                         </div>
-                        <div class="text-white font-bold text-sm">${data.location}</div>
-                        <div class="text-slate-300">Produce: <strong>${data.quantity} Quintals ${data.crop}</strong></div>
-                        <div class="text-slate-400 font-mono text-[10px]">Lat: ${farmerCoords[0]}°, Lon: ${farmerCoords[1]}°</div>
+                        <div class="text-white font-bold text-sm">${escapeHtml(data.location)}</div>
+                        <div class="text-slate-300">Produce: <strong>${escapeHtml(data.quantity)} Quintals ${escapeHtml(data.crop)}</strong></div>
+                        <div class="text-slate-400 font-mono text-[10px]">Lat: ${escapeHtml(farmerCoords[0])}°, Lon: ${escapeHtml(farmerCoords[1])}°</div>
                     </div>
                 `);
             mapMarkersLayer.addLayer(farmMarker);
@@ -1250,25 +1275,25 @@
                     popupAnchor: [0, -44]
                 });
 
-                const gmapsLink = m.google_maps_url || heroWinner.google_maps_url;
+                const gmapsLink = safeMapsUrl(m.google_maps_url || heroWinner.google_maps_url);
 
                 const mandiMarker = L.marker(mCoords, { icon: mandiIcon })
                     .bindPopup(`
                         <div class="p-2.5 space-y-1.5 text-xs min-w-[210px]">
                             <div class="flex items-center justify-between pb-1 border-b border-slate-700/60">
                                 <span class="font-black ${isWinner ? 'text-amber-400' : 'text-sky-400'} text-xs uppercase">
-                                    ${isWinner ? '🏆 Rank #1 Golden Route' : 'Rank #' + m.rank + ' Alternative'}
+                                    ${isWinner ? '🏆 Rank #1 Golden Route' : 'Rank #' + escapeHtml(m.rank) + ' Alternative'}
                                 </span>
-                                <span class="text-slate-400 text-[10px]">${m.distance_km} km</span>
+                                <span class="text-slate-400 text-[10px]">${escapeHtml(m.distance_km)} km</span>
                             </div>
-                            <div class="text-white font-extrabold text-sm">${m.market_name}</div>
-                            <div class="text-slate-300 text-[11px]">${m.district} District</div>
+                            <div class="text-white font-extrabold text-sm">${escapeHtml(m.market_name)}</div>
+                            <div class="text-slate-300 text-[11px]">${escapeHtml(m.district)} District</div>
                             <div class="flex justify-between items-center py-1 bg-slate-900/80 px-2 rounded-lg border border-slate-800">
                                 <span class="text-slate-400">Net Profit:</span>
-                                <span class="font-black text-emerald-400 text-sm">₹${m.net_profit.toLocaleString()}</span>
+                                <span class="font-black text-emerald-400 text-sm">₹${Number(m.net_profit).toLocaleString()}</span>
                             </div>
                             <div class="pt-1">
-                                <a href="${gmapsLink}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-[11px] text-blue-400 hover:text-blue-300 font-bold">
+                                <a href="${escapeHtml(gmapsLink)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-[11px] text-blue-400 hover:text-blue-300 font-bold">
                                     <span>🗺️ Navigate via Google Maps</span>
                                     <i class="fa-solid fa-arrow-up-right-from-square text-[9px]"></i>
                                 </a>
@@ -1329,7 +1354,7 @@
             // Update Google Maps Link Button
             const gmapsBtn = document.getElementById('googleMapsNavBtn');
             if (gmapsBtn && targetMarket.google_maps_url) {
-                gmapsBtn.href = targetMarket.google_maps_url;
+                gmapsBtn.href = safeMapsUrl(targetMarket.google_maps_url);
             }
 
             // Remove previous polyline
@@ -1428,9 +1453,10 @@
         }
 
         function playChatVoice(audioUrl) {
-            if (!audioUrl) return;
+            const safeUrl = safeAudioUrl(audioUrl);
+            if (!safeUrl) return;
             const player = document.getElementById('chatbotAudioPlayer');
-            player.src = audioUrl;
+            player.src = safeUrl;
             player.play().catch(e => console.log("Audio autoplay prevented", e));
         }
 
@@ -1518,11 +1544,11 @@
 
             let recHtml = '';
             if (recommendation) {
-                const mName = recommendation.market_name || 'APMC Mandi';
-                const dist = Number(recommendation.one_way_distance_km || 0).toFixed(1);
-                const price = Number(recommendation.expected_modal_price_inr || 0).toLocaleString();
-                const profit = Number(recommendation.net_expected_profit_inr || 0).toLocaleString();
-                const truck = recommendation.truck_type || 'वाहन';
+                const mName = escapeHtml(recommendation.market_name || 'APMC Mandi');
+                const dist = escapeHtml(Number(recommendation.one_way_distance_km || 0).toFixed(1));
+                const price = escapeHtml(Number(recommendation.expected_modal_price_inr || 0).toLocaleString());
+                const profit = escapeHtml(Number(recommendation.net_expected_profit_inr || 0).toLocaleString());
+                const truck = escapeHtml(recommendation.truck_type || 'वाहन');
 
                 recHtml = `
                     <div class="mt-2.5 p-3 rounded-xl bg-gradient-to-r from-emerald-950/90 to-slate-900 border border-emerald-500/50 space-y-1.5 text-[11px]">
@@ -1539,7 +1565,7 @@
                         </div>
                         <button 
                             type="button" 
-                            onclick="applyRecommendationToDashboard('${recommendation.crop || ''}', '${recommendation.quantity || 50}', '${recommendation.location || ''}')"
+                            data-rec-btn="true"
                             class="w-full mt-2 py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] transition shadow flex items-center justify-center gap-1 cursor-pointer"
                         >
                             <span>📊 डैशबोर्ड पर विस्तृत देखें (Open Full Report)</span>
@@ -1548,12 +1574,13 @@
                 `;
             }
 
+            const validatedAudioUrl = safeAudioUrl(audioUrl);
             let audioBtnHtml = '';
-            if (isBot && audioUrl) {
+            if (isBot && validatedAudioUrl) {
                 audioBtnHtml = `
                     <button 
                         type="button" 
-                        onclick="playChatVoice('${audioUrl}')" 
+                        data-audio-btn="true"
                         class="mt-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-700 text-emerald-400 font-bold text-[10px] border border-slate-700 flex items-center gap-1 transition cursor-pointer"
                     >
                         <span>🔊 सुनें (Listen)</span>
@@ -1561,7 +1588,7 @@
                 `;
             }
 
-            const formattedText = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
+            const formattedText = escapeHtml(text).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>');
 
             bubble.innerHTML = `
                 <div class="max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-md ${
@@ -1577,6 +1604,20 @@
                     ${audioBtnHtml}
                 </div>
             `;
+            const recBtn = bubble.querySelector('[data-rec-btn="true"]');
+            if (recBtn && recommendation) {
+                recBtn.addEventListener('click', () => {
+                    applyRecommendationToDashboard(
+                        recommendation.crop || '',
+                        recommendation.quantity || 50,
+                        recommendation.location || ''
+                    );
+                });
+            }
+            const audioBtn = bubble.querySelector('[data-audio-btn="true"]');
+            if (audioBtn && validatedAudioUrl) {
+                audioBtn.addEventListener('click', () => playChatVoice(validatedAudioUrl));
+            }
             list.appendChild(bubble);
             list.scrollTop = list.scrollHeight;
         }
