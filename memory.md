@@ -21,8 +21,12 @@ Baseline Demo Tag: `v1.0-stable-demo`
 - Pushed `origin/main` and set `origin/HEAD` → `origin/main`.
 - Initialized `memory.md` (populated in `fix/agent-bugs`).
 
-### Branch: `fix/agent-bugs`
+### Branch: `fix/agent-bugs` (merged → `main` at `bae24c2`)
 - `src/agents/voice.py`: standardized `parse_query()` key to `quantity_quintals`, preserved market name casing in `execute_arbitrage_pipeline()`, fixed indentation in `process_voice_query()`, replaced hardcoded STT failure fallback with honest bilingual error, guarded missing `commodity` and updated bilingual missing-info prompts.
 - `src/agents/predictor.py`: switched Open-Meteo URLs to `params={}`, ignored `None` rainfall entries, added `threading.Lock` + atomic `os.replace` writes for `district_rainfall_realtime.json`.
 - `src/agents/planner.py`: upgraded OSRM URL from `http://` to `https://` and sanitized GoodReturns `state_slug`.
-- Verification: Passed `py_compile` on all modified agents + `tests/test_voice_agent.py`, and passed 6/6 mocked unit checks (Hindi/English `quantity_quintals`, honest STT failure error, missing `commodity` guard, preserved market casing, Open-Meteo `params={}` + `None` rainfall handling + locked write, HTTPS OSRM + sanitized `state_slug`). Live smoke test (`python app.py`) recommended before merging to `main`.
+- Verification: Passed `py_compile` on all modified agents + `tests/test_voice_agent.py`, and passed 6/6 mocked unit checks (Hindi/English `quantity_quintals`, honest STT failure error, missing `commodity` guard, preserved market casing, Open-Meteo `params={}` + `None` rainfall handling + locked write, HTTPS OSRM + sanitized `state_slug`).
+
+### Branch: `security/frontend-xss-cdn`
+- `src/ui/templates/index.html`: added verified SHA-512 SRI hash, `crossorigin="anonymous"`, and `referrerpolicy="no-referrer"` to Font Awesome 6.5.1 CDN; added `escapeHtml()`, `safeAudioUrl()`, and `safeMapsUrl()` helpers; escaped all dynamic API/user strings in benchmarks table, comparison cards, Leaflet popups, and chat bubbles; validated Google Maps links and base64 audio data URIs; replaced dynamic inline `onclick` handlers in chat recommendation and audio buttons with `addEventListener`.
+- Verification: Passed static XSS sink & SRI checks, Jinja2 template parse check, `node --check` on both inline `<script>` blocks, and unit tests for the extracted `escapeHtml`, `safeAudioUrl`, and `safeMapsUrl` helpers.
