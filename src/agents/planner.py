@@ -1,15 +1,33 @@
 """Planner Agent module for dynamic geospatial mandi discovery, live OSRM routing, diesel scraping, and logistics optimization."""
 
+from collections import OrderedDict
 import asyncio
 import csv
 import inspect
 import math
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
+
+try:
+    from src.services.mandi_db import (
+        get_cached_coords as _db_get_coords,
+        query_mandi_prices as _db_query_mandi_prices,
+        save_cached_coords as _db_save_coords,
+    )
+except ImportError:
+    _db_get_coords = None
+    _db_query_mandi_prices = None
+    _db_save_coords = None
+
+_DIESEL_CACHE: "OrderedDict[str, Tuple[float, float]]" = OrderedDict()
+_DIESEL_CACHE_LOCK = threading.Lock()
+_DIESEL_TTL_SECONDS = 6 * 3600  # 6 hours
+_DIESEL_CACHE_MAX = 100
 
 # Dynamic path setup to ensure src and project root are always in sys.path
 _project_root = Path(__file__).resolve().parent.parent.parent
@@ -178,6 +196,14 @@ class PlannerAgent:
         Returns:
             List of mandi record dicts loaded from fallback CSV files.
         """
+        if _db_query_mandi_prices is not None:
+            db_rows = _db_query_mandi_prices(state=state, commodity=commodity, limit=30)
+            if db_rows:
+                print(
+                    f"[LOG] SQLite Mandi DB: Loaded {len(db_rows)} candidate mandi records for crop='{commodity}', state='{state}'."
+                )
+                return db_rows
+
         project_root = Path(__file__).resolve().parent.parent.parent
         data_dir = project_root / "data"
         data_veg_dir = data_dir / "data_vegetable_wise"
@@ -526,6 +552,12 @@ class PlannerAgent:
         if cache_key in self._geocoding_cache:
             return self._geocoding_cache[cache_key]
 
+        if _db_get_coords is not None:
+            persisted = _db_get_coords(cache_key)
+            if persisted is not None:
+                self._geocoding_cache[cache_key] = persisted
+                return persisted
+
         clean_market = (
             market_str.lower()
             .replace("apmc", "")
@@ -549,6 +581,8 @@ class PlannerAgent:
                 if location and hasattr(location, "latitude") and hasattr(location, "longitude"):
                     coords = (float(location.latitude), float(location.longitude))
                     self._geocoding_cache[cache_key] = coords
+                    if _db_save_coords is not None:
+                        _db_save_coords(cache_key, coords[0], coords[1])
                     return coords
             except Exception:
                 pass
@@ -639,7 +673,23 @@ class PlannerAgent:
             Diesel price per liter in INR (float).
         """
         st_clean = str(state or "Maharashtra").strip()
-        state_slug = "-".join(st_clean.lower().split())
+        cache_key = st_clean.lower()
+        now = time.monotonic()
+        with _DIESEL_CACHE_LOCK:
+            cached = _DIESEL_CACHE.get(cache_key)
+            if cached and (now - cached[0]) < _DIESEL_TTL_SECONDS:
+                _DIESEL_CACHE.move_to_end(cache_key)
+                return cached[1]
+
+        def _store_diesel(price_val: float) -> float:
+            with _DIESEL_CACHE_LOCK:
+                _DIESEL_CACHE[cache_key] = (time.monotonic(), price_val)
+                _DIESEL_CACHE.move_to_end(cache_key)
+                while len(_DIESEL_CACHE) > _DIESEL_CACHE_MAX:
+                    _DIESEL_CACHE.popitem(last=False)
+            return price_val
+
+        state_slug = "-".join(cache_key.split())
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
@@ -667,7 +717,7 @@ class PlannerAgent:
                 price = _extract_price_from_soup(soup, st_clean)
                 if price:
                     print(f"[LOG] Scraped live dynamic diesel price for '{st_clean}': Rs. {price:.2f}/liter")
-                    return price
+                    return _store_diesel(price)
         except Exception as exc:
             print(f"[LOG] State page scrape exception ({exc}). Trying national directory...")
 
@@ -680,7 +730,7 @@ class PlannerAgent:
                 price = _extract_price_from_soup(soup_nat, st_clean)
                 if price:
                     print(f"[LOG] Scraped live dynamic diesel price for '{st_clean}' from national directory: Rs. {price:.2f}/liter")
-                    return price
+                    return _store_diesel(price)
         except Exception as exc:
             print(f"[LOG] National diesel directory scrape exception ({exc}).")
 

@@ -15,6 +15,11 @@ import requests
 
 from datetime import datetime
 
+try:
+    from src.services.mandi_db import query_commodity_quantiles as _db_query_quantiles
+except ImportError:
+    _db_query_quantiles = None
+
 
 OPEN_METEO_RAINFALL_CACHE = {}
 _RAINFALL_CACHE_LOCK = threading.Lock()
@@ -211,6 +216,11 @@ class PredictorAgent:
         Returns:
             Dict containing 'p10', 'p50', 'p90'.
         """
+        if _db_query_quantiles is not None:
+            db_q = _db_query_quantiles(commodity)
+            if db_q is not None:
+                return db_q
+
         project_root = Path(__file__).resolve().parent.parent.parent
         data_dir = project_root / "data"
         crop_clean = commodity.strip().lower()

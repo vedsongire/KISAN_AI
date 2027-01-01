@@ -1,12 +1,25 @@
 """Scout Agent module for fetching real-time meteorological and agricultural market data."""
 
+from collections import OrderedDict
 import csv
 import os
 import pprint
+import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 import requests
 from dotenv import load_dotenv
+
+try:
+    from src.services.mandi_db import query_mandi_prices as _db_query_mandi_prices
+except ImportError:
+    _db_query_mandi_prices = None
+
+_WEATHER_CACHE: "OrderedDict[Tuple[float, float], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_WEATHER_CACHE_LOCK = threading.Lock()
+_WEATHER_TTL_SECONDS = 900  # 15 minutes
+_WEATHER_CACHE_MAX = 500
 
 
 class ScoutAgent:
@@ -141,6 +154,14 @@ class ScoutAgent:
         Raises:
             RuntimeError: If request fails, times out, or returns invalid data.
         """
+        grid_key = (round(float(latitude) * 20) / 20.0, round(float(longitude) * 20) / 20.0)
+        now = time.monotonic()
+        with _WEATHER_CACHE_LOCK:
+            cached = _WEATHER_CACHE.get(grid_key)
+            if cached and (now - cached[0]) < _WEATHER_TTL_SECONDS:
+                _WEATHER_CACHE.move_to_end(grid_key)
+                return dict(cached[1])
+
         params = {
             "latitude": latitude,
             "longitude": longitude,
@@ -164,7 +185,7 @@ class ScoutAgent:
             humidity = current.get("relative_humidity_2m", 50.0)
             precip = current.get("precipitation", 0.0)
 
-            return {
+            weather_payload = {
                 "latitude": data.get("latitude", latitude),
                 "longitude": data.get("longitude", longitude),
                 "temperature": float(temp) if temp is not None else 28.0,
@@ -174,6 +195,12 @@ class ScoutAgent:
                 "weathercode": int(wcode) if wcode is not None else 0,
                 "time": current.get("time"),
             }
+            with _WEATHER_CACHE_LOCK:
+                _WEATHER_CACHE[grid_key] = (time.monotonic(), dict(weather_payload))
+                _WEATHER_CACHE.move_to_end(grid_key)
+                while len(_WEATHER_CACHE) > _WEATHER_CACHE_MAX:
+                    _WEATHER_CACHE.popitem(last=False)
+            return weather_payload
 
         except requests.exceptions.Timeout as exc:
             raise RuntimeError(
@@ -337,6 +364,12 @@ class ScoutAgent:
         Returns:
             List of dictionaries representing active mandis with price details.
         """
+        if _db_query_mandi_prices is not None:
+            db_rows = _db_query_mandi_prices(state=state, commodity=commodity, limit=30)
+            if db_rows:
+                print(f"[DATA ENGINE] Loaded {len(db_rows)} mandi records from SQLite for '{state}' - '{commodity}'.")
+                return db_rows
+
         print(f"[DATA ENGINE] Ingesting dynamic local market prices for '{state}' - '{commodity}'...")
         return self._load_csv_fallback(state, commodity)
 

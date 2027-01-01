@@ -206,12 +206,14 @@ def dashboard():
 def health_check():
     """Readiness probe reporting agent and model status without exposing paths or secrets."""
     fallback_csv = _project_root / "data" / "mandi_historical_fallback.csv"
+    sqlite_db = _project_root / "data" / "mandi.db"
     return jsonify({
         "status": "ok",
         "agents_initialized": bool(scout_agent and predictor_agent and planner_agent),
         "voice_agent_ready": bool(voice_agent),
         "models_loaded": bool(predictor_agent and getattr(predictor_agent, "models_loaded", False)),
         "fallback_data_available": fallback_csv.exists(),
+        "sqlite_db_available": sqlite_db.exists(),
     }), 200
 
 

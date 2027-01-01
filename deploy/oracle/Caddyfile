@@ -1,0 +1,21 @@
+# Caddy automatic HTTPS reverse proxy for Oracle Cloud Always Free VM.
+#
+# Option A (Custom domain): replace :80 with your domain, e.g. kisan.yourdomain.com
+#   Caddy will automatically obtain and renew a free Let's Encrypt TLS certificate.
+#
+# Option B (Free IP-based HTTPS with nip.io): replace YOUR_PUBLIC_IP below, e.g.:
+#   129.154.12.34.nip.io
+#
+# Default below serves HTTP on :80 until you set your domain/nip.io hostname.
+{$KISAN_DOMAIN::80} {
+    encode gzip zstd
+
+    reverse_proxy kisan-ai:5000 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+
+    header {
+        -Server
+    }
+}
